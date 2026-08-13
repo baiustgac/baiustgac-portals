@@ -1,0 +1,118 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Helper functions for auth & RBAC claims
+    function isSignedIn() {
+      return request.auth != null;
+    }
+    
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function hasRole(role) {
+      return isSignedIn() && 
+        request.auth.token.roles != null && 
+        role in request.auth.token.roles;
+    }
+
+    function isSecretariat() {
+      return hasRole('SECRETARIAT_REVIEW') || 
+             hasRole('SECRETARIAT_FINANCE') || 
+             hasRole('SECRETARIAT_ALLOC') || 
+             hasRole('SECRETARIAT') || 
+             hasRole('ADMIN');
+    }
+
+    function isAdmin() {
+      return hasRole('ADMIN');
+    }
+
+    // 1. users collection
+    match /users/{userId} {
+      allow read: if isOwner(userId) || isSecretariat();
+      allow create: if isOwner(userId)
+                    && request.resource.data.roles.size() == 1
+                    && (request.resource.data.roles[0] in ['DELEGATE', 'DELEGATION_HEAD', 'HEAD']);
+      allow update: if isAdmin();
+      allow delete: if isAdmin();
+    }
+
+    // 2. applications collection
+    match /applications/{appId} {
+      allow read: if isSignedIn() && (resource == null || resource.data.uid == request.auth.uid || isSecretariat());
+      allow create: if isSignedIn() && request.resource.data.uid == request.auth.uid;
+      allow update: if (isSignedIn() && resource.data.uid == request.auth.uid && resource.data.status == 'submitted') || isSecretariat();
+      allow delete: if isSecretariat();
+    }
+
+    // 3. delegations collection
+    match /delegations/{delegationId} {
+      allow read: if isSignedIn() && (resource.data.headUid == request.auth.uid || isSecretariat());
+      allow create: if isSignedIn();
+      allow update, delete: if isSignedIn() && (resource.data.headUid == request.auth.uid || isSecretariat());
+    }
+
+    // 4. delegates collection
+    match /delegates/{delegateId} {
+      allow read: if isSignedIn() && (resource.data.uid == request.auth.uid || isSecretariat());
+      allow create, update, delete: if isSecretariat();
+    }
+
+    // 5. payments collection
+    match /payments/{paymentId} {
+      allow read: if isSignedIn() && (resource.data.uid == request.auth.uid || isSecretariat());
+      allow create: if isSignedIn() && request.resource.data.uid == request.auth.uid;
+      allow update, delete: if hasRole('SECRETARIAT_FINANCE') || isAdmin();
+    }
+
+    // 6. committees collection
+    match /committees/{committeeId} {
+      allow read: if isSignedIn();
+      allow write: if hasRole('SECRETARIAT_ALLOC') || isAdmin();
+    }
+
+    // 7. allocations collection
+    match /allocations/{allocationId} {
+      allow read: if isSignedIn() && (resource.data.delegateUid == request.auth.uid || isSecretariat());
+      allow write: if hasRole('SECRETARIAT_ALLOC') || isAdmin();
+    }
+
+    // 8. resources collection
+    match /resources/{resourceId} {
+      allow read: if isSignedIn();
+      allow write: if hasRole('SECRETARIAT_ALLOC') || isAdmin();
+    }
+
+    // 9. notifications collection
+    match /notifications/{notificationId} {
+      allow read: if isSignedIn() && resource.data.uid == request.auth.uid;
+      allow write: if isSecretariat();
+    }
+
+    // 10. logs collection
+    match /logs/{logId} {
+      allow read: if isAdmin();
+      allow write: if false; // Writes strictly managed server-side via Cloud Functions Admin SDK
+    }
+
+    // 11. positionPapers collection (managed by Executive Board portal only)
+    match /positionPapers/{delegateUid} {
+      allow read: if isSecretariat() || hasRole('EXEC_BOARD') || (isSignedIn() && request.auth.uid == delegateUid);
+      allow write: if hasRole('EXEC_BOARD') || isAdmin();
+    }
+
+    // 12. pricingRules collection
+    match /pricingRules/{ruleId} {
+      allow read: if true;
+      allow write: if hasRole('SECRETARIAT_FINANCE') || isAdmin();
+    }
+
+    // 13. paymentSettings collection
+    match /paymentSettings/{settingId} {
+      allow read: if true;
+      allow write: if hasRole('SECRETARIAT_FINANCE') || isAdmin();
+    }
+  }
+}
